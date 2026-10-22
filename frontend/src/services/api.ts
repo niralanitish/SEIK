@@ -1,15 +1,19 @@
 import axios from 'axios';
 
-export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
-).replace(/\/$/, '');
+const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
+
+if (!configuredApiBaseUrl) {
+  throw new Error('VITE_API_BASE_URL must be configured.');
+}
+
+export const API_BASE_URL = configuredApiBaseUrl.replace(/\/$/, '');
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
   headers: {
     'Content-Type': 'application/json',
   },
-  timeout: 15000,
+  timeout: 45000,
 });
 
 export interface CreateInspectionPayload {
@@ -193,9 +197,10 @@ export const completeInspection = async (inspectionId: string) => {
 --------------------------------------------------------- */
 
 export const getInspection = async (
-  inspectionId: string
+  inspectionId: string,
+  signal?: AbortSignal
 ): Promise<InspectionDetail> => {
-  const response = await api.get(`/api/inspections/${inspectionId}`);
+  const response = await api.get(`/api/inspections/${inspectionId}`, { signal });
 
   const data = response.data;
 

@@ -41,11 +41,15 @@ export const InspectionRunning: React.FC = () => {
     }
 
     let isMounted = true;
-    let intervalId: ReturnType<typeof setInterval> | null = null;
+    let pollTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    let navigationTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    const abortController = new AbortController();
 
     const fetchInspection = async () => {
+      let shouldContinuePolling = true;
+
       try {
-        const data = await getInspection(inspectionId);
+        const data = await getInspection(inspectionId, abortController.signal);
 
         if (!isMounted) {
           return;
@@ -67,11 +71,11 @@ export const InspectionRunning: React.FC = () => {
         // --------------------------------------------
 
         if (data.status === 'COMPLETED') {
-          if (intervalId) {
-            clearInterval(intervalId);
-          }
-
-          setTimeout(() => {
+          shouldContinuePolling = false;
+          navigationTimeoutId = setTimeout(() => {
+            if (!isMounted) {
+              return;
+            }
             navigate(
               `/inspection/result?inspectionId=${encodeURIComponent(
                 inspectionId
@@ -83,14 +87,14 @@ export const InspectionRunning: React.FC = () => {
           }, 1200);
         }
       } catch (err: any) {
+        if (!isMounted || err?.code === 'ERR_CANCELED') {
+          return;
+        }
+
         console.error(
           'Failed to fetch inspection:',
           err
         );
-
-        if (!isMounted) {
-          return;
-        }
 
         if (err?.response?.data?.detail) {
           setError(
@@ -106,6 +110,11 @@ export const InspectionRunning: React.FC = () => {
       } finally {
         if (isMounted) {
           setIsLoading(false);
+
+          // Schedule only after this request settles, so polls never overlap.
+          if (shouldContinuePolling) {
+            pollTimeoutId = setTimeout(fetchInspection, 2500);
+          }
         }
       }
     };
@@ -113,17 +122,16 @@ export const InspectionRunning: React.FC = () => {
     // First request immediately
     fetchInspection();
 
-    // Poll backend every 1 second
-    intervalId = setInterval(
-      fetchInspection,
-      1000
-    );
-
     return () => {
       isMounted = false;
+      abortController.abort();
 
-      if (intervalId) {
-        clearInterval(intervalId);
+      if (pollTimeoutId) {
+        clearTimeout(pollTimeoutId);
+      }
+
+      if (navigationTimeoutId) {
+        clearTimeout(navigationTimeoutId);
       }
     };
   }, [inspectionId, navigate]);
@@ -241,17 +249,14 @@ export const InspectionRunning: React.FC = () => {
   // STATUS
   // --------------------------------------------------
 
-  const status =
-    inspection?.status ?? 'RUNNING';
+  const status = inspection?.status ?? 'LOADING';
+  const isWaitingForDevice = status === 'READY';
+  const isCollecting = status === 'RUNNING' || status === 'COLLECTING';
 
   const statusLabel =
     status === 'COMPLETED'
       ? 'COMPLETED'
-      : status === 'PROCESSING'
-        ? 'PROCESSING'
-        : currentSample > 0
-          ? 'COLLECTING'
-          : 'RUNNING';
+      : status;
 
   // --------------------------------------------------
   // RENDER
@@ -273,11 +278,19 @@ export const InspectionRunning: React.FC = () => {
 
           <div>
             <h2 className="text-xl font-bold text-slate-900">
-              Inspection in Progress
+              {isWaitingForDevice
+                ? 'Waiting for SEIK device'
+                : isCollecting
+                  ? 'Inspection in Progress'
+                  : 'Loading inspection status'}
             </h2>
 
             <p className="text-sm text-slate-500 mt-1">
-              The SEIK device is collecting emission sensor samples.
+              {isWaitingForDevice
+                ? 'The inspection is ready and waiting for the SEIK device to begin.'
+                : isCollecting
+                  ? 'The SEIK device is collecting emission sensor samples.'
+                  : 'Synchronizing inspection status with the backend.'}
             </p>
           </div>
 
@@ -353,9 +366,11 @@ export const InspectionRunning: React.FC = () => {
             >
               {status === 'COMPLETED'
                 ? 'Inspection completed'
-                : currentSample > 0
+                : isWaitingForDevice
+                  ? `Waiting for SEIK device — ${currentSample}/${totalSamples}`
+                  : isCollecting
                   ? `Collecting sensor samples — ${currentSample}/${totalSamples}`
-                  : 'Inspection started'}
+                  : statusLabel}
             </p>
 
             <p
@@ -367,7 +382,9 @@ export const InspectionRunning: React.FC = () => {
             >
               {status === 'COMPLETED'
                 ? 'All required samples have been processed. Opening inspection result...'
-                : 'The backend is receiving sensor samples from SEIK-001.'}
+                : isWaitingForDevice
+                  ? 'No samples have been collected yet. Polling will continue automatically.'
+                  : 'The backend is receiving sensor samples from SEIK-001.'}
             </p>
 
           </div>

@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SEIK — Vehicle Inspection</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="topbar">
+    <div>
+        <div class="brand">SMART VEHICLE EMISSION INSPECTION KIT</div>
+        <div class="subbrand">Embedded & IoT-Based Vehicle Emission Inspection System</div>
+    </div>
+    <span class="badge">PROTOTYPE</span>
+</header>
+
+<main class="container">
+    <section class="hero">
+        <div>
+            <p class="eyebrow">NEW INSPECTION</p>
+            <h1>Vehicle Inspection</h1>
+            <p class="muted">Enter vehicle details once. Sensor values will be collected automatically during inspection.</p>
+        </div>
+        <div class="device">SEIK-001</div>
+    </section>
+
+    <section id="formCard" class="card">
+        <div class="section-title">Vehicle & Customer Details</div>
+
+        <form id="inspectionForm">
+            <div class="grid">
+                <label>
+                    Customer / Owner Name
+                    <input name="customer_name" placeholder="Optional">
+                    <small>Optional for roadside inspection.</small>
+                </label>
+
+                <label>
+                    Vehicle Registration Number <span>*</span>
+                    <input name="vehicle_number" placeholder="e.g. TS09AB1234" required>
+                </label>
+
+                <label>
+                    Vehicle Model <span>*</span>
+                    <input name="vehicle_model" placeholder="e.g. Maruti Suzuki Swift" required>
+                </label>
+
+                <label>
+                    Fuel Type <span>*</span>
+                    <select name="fuel_type" required>
+                        <option value="">Select fuel type</option>
+                        <option>Petrol</option>
+                        <option>Diesel</option>
+                        <option>CNG</option>
+                        <option>Other</option>
+                    </select>
+                </label>
+
+                <label>
+                    Inspection Location <span>*</span>
+                    <input name="location" placeholder="Enter inspection location" required>
+                </label>
+
+                <label>
+                    Operator ID
+                    <input name="operator_id" value="OPR-001">
+                </label>
+            </div>
+
+            <div class="note">
+                <b>Important:</b> Sensor readings are not entered manually here.
+                The ESP32/device will send them automatically after the inspection starts.
+            </div>
+
+            <button class="primary" type="submit">START INSPECTION</button>
+        </form>
+    </section>
+
+    <section id="runningCard" class="card hidden">
+        <div class="section-title">Inspection Running</div>
+        <div class="running">
+            <div class="spinner"></div>
+            <h2>Collecting emission samples...</h2>
+            <p id="inspectionIdText"></p>
+            <div class="progress"><div id="progressBar"></div></div>
+            <strong id="sampleText">Preparing sensor system...</strong>
+            <p class="muted">Demo mode is active until the ESP32 sensors are connected.</p>
+        </div>
+    </section>
+
+    <section id="completeCard" class="card hidden">
+        <div class="section-title">Inspection Completed</div>
+        <div class="result">
+            <div class="check">✓</div>
+            <div>
+                <p class="eyebrow">PROTOTYPE RESULT</p>
+                <h2 id="resultText">--</h2>
+                <p id="scoreText">--</p>
+                <p id="completeId" class="muted">--</p>
+            </div>
+        </div>
+        <div class="actions">
+            <button id="pdfButton" class="primary">GENERATE & DOWNLOAD PDF</button>
+            <button id="newButton" class="secondary">NEW INSPECTION</button>
+        </div>
+        <p id="pdfMessage" class="muted"></p>
+    </section>
+
+    <p class="disclaimer">
+        Prototype software only. Results are model-based and do not constitute a statutory PUC certificate.
+    </p>
+</main>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

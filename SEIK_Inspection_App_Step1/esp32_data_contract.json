@@ -1,0 +1,17 @@
+{
+  "inspection_id": "INS-20260808-ABCDE",
+  "device_id": "SEIK-001",
+  "vehicle_number": "TS09AB1234",
+  "samples": [
+    {
+      "timestamp": "2026-08-08T11:42:01",
+      "co": 3.1,
+      "gas_index": 180
+    },
+    {
+      "timestamp": "2026-08-08T11:42:02",
+      "co": 3.3,
+      "gas_index": 190
+    }
+  ]
+}

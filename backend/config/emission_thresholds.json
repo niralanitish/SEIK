@@ -1,0 +1,35 @@
+{
+  "thresholds": {
+    "pass_min": 70,
+    "retest_min": 40
+  },
+  "sensor_benchmarks": {
+    "mq7": {
+      "unit": "%vol",
+      "normal_max": 2.5,
+      "elevated_max": 3.5
+    },
+    "mq135": {
+      "unit": "AQI",
+      "normal_max": 150,
+      "elevated_max": 220
+    }
+  },
+  "possible_causes": [
+    {
+      "cause": "Air Filter",
+      "weight_mq7": 0.4,
+      "weight_mq135": 0.6
+    },
+    {
+      "cause": "Fuel Injector",
+      "weight_mq7": 0.7,
+      "weight_mq135": 0.3
+    },
+    {
+      "cause": "Oxygen Sensor",
+      "weight_mq7": 0.5,
+      "weight_mq135": 0.5
+    }
+  ]
+}

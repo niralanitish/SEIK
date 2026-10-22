@@ -1,6 +1,6 @@
 import json
 
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -40,6 +40,8 @@ from backend.app.simulation.demo_generator import (
 
 
 router = APIRouter()
+
+READY_INSPECTION_STALE_TIMEOUT = timedelta(minutes=10)
 
 
 @router.get("/config")
@@ -906,6 +908,11 @@ def get_active_device_inspection(
     db: Session = Depends(get_db)
 ):
 
+    fresh_ready_cutoff = (
+        datetime.now()
+        - READY_INSPECTION_STALE_TIMEOUT
+    )
+
     inspection = (
         db.query(Inspection)
         .filter(
@@ -917,6 +924,9 @@ def get_active_device_inspection(
 
             Inspection.mode
             == "REAL",
+
+            Inspection.created_at
+            >= fresh_ready_cutoff,
         )
         .order_by(
             Inspection.created_at.desc()
@@ -931,12 +941,6 @@ def get_active_device_inspection(
             "success": True,
 
             "inspection": None,
-
-            "message": (
-                f"No READY inspection "
-                f"found for device "
-                f"{device_id}"
-            ),
         }
 
     return {

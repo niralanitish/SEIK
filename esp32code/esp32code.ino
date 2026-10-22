@@ -32,7 +32,9 @@ Adafruit_SSD1306 display(
 const char* SETUP_AP_SSID = "SEIK-Setup";
 const char* SETUP_PORTAL_URL = "http://192.168.4.1";
 const char* WIFI_PREF_NAMESPACE = "seik-wifi";
-const unsigned long WIFI_CONNECT_TIMEOUT = 15000;
+const unsigned long WIFI_CONNECT_TIMEOUT = 20000;
+const unsigned long WIFI_RETRY_DELAY = 2500;
+const int SAVED_WIFI_ATTEMPTS = 2;
 
 WebServer setupServer(80);
 DNSServer setupDnsServer;
@@ -45,7 +47,7 @@ bool setupRoutesConfigured = false;
 // BACKEND
 // ==================================================
 
-const char* SERVER_URL = "http://192.168.1.4:8000";
+const char* SERVER_URL = "https://seik-backend.onrender.com";
 const char* DEVICE_ID = "SEIK-001";
 
 // ==================================================
@@ -102,6 +104,20 @@ bool sendSampleToBackend(
 
 bool completeInspection(
   String &result
+);
+
+int sendCompleteRequest(
+  String &result
+);
+
+bool verifyInspectionState(
+  String &status,
+  String &result
+);
+
+String extractJsonString(
+  const String &response,
+  const String &field
 );
 
 // ==================================================
@@ -579,7 +595,7 @@ void setup() {
 
       Serial.println();
       Serial.println(
-        "Inspection completion failed."
+        "Completion genuinely failed."
       );
 
 
@@ -717,51 +733,72 @@ bool connectWiFi() {
       Serial.print("Connecting to saved WiFi: ");
       Serial.println(savedSsid);
 
-      showOLED(
-        "WiFi",
-        "Connecting...",
-        savedSsid
-      );
+      for (int attempt = 1; attempt <= SAVED_WIFI_ATTEMPTS; attempt++) {
 
-      WiFi.mode(WIFI_STA);
-      WiFi.begin(
-        savedSsid.c_str(),
-        savedPassword.c_str()
-      );
-
-      unsigned long connectStarted = millis();
-
-      while (
-        WiFi.status() != WL_CONNECTED &&
-        millis() - connectStarted <
-          WIFI_CONNECT_TIMEOUT
-      ) {
-        delay(500);
-        Serial.print(".");
-      }
-
-      Serial.println();
-
-      if (WiFi.status() == WL_CONNECTED) {
-
-        Serial.println("WiFi CONNECTED");
-        Serial.print("ESP32 IP: ");
-        Serial.println(WiFi.localIP());
-        Serial.print("Signal RSSI: ");
-        Serial.println(WiFi.RSSI());
+        Serial.print("Saved WiFi attempt ");
+        Serial.print(attempt);
+        Serial.print("/");
+        Serial.println(SAVED_WIFI_ATTEMPTS);
 
         showOLED(
-          "WiFi Connected",
-          "ESP32 Online",
-          WiFi.localIP().toString()
+          "WiFi",
+          "Attempt " + String(attempt) + "/" + String(SAVED_WIFI_ATTEMPTS),
+          savedSsid
         );
 
-        delay(1000);
-        return true;
+        WiFi.mode(WIFI_STA);
+        // Stop pending connections and restart STA without erasing NVS.
+        // Disable automatic reconnect only while deliberately resetting STA.
+        WiFi.setAutoReconnect(false);
+        WiFi.disconnect(true, false);
+        delay(attempt == 1 ? 500 : WIFI_RETRY_DELAY);
+        WiFi.mode(WIFI_STA);
+        WiFi.setAutoReconnect(true);
+        WiFi.begin(
+          savedSsid.c_str(),
+          savedPassword.c_str()
+        );
+
+        unsigned long connectStarted = millis();
+
+        while (
+          WiFi.status() != WL_CONNECTED &&
+          millis() - connectStarted <
+            WIFI_CONNECT_TIMEOUT
+        ) {
+          delay(500);
+          Serial.print(".");
+        }
+
+        Serial.println();
+
+        if (WiFi.status() == WL_CONNECTED) {
+
+          Serial.println("WiFi CONNECTED");
+          Serial.print("ESP32 IP: ");
+          Serial.println(WiFi.localIP());
+          Serial.print("Signal RSSI: ");
+          Serial.println(WiFi.RSSI());
+
+          showOLED(
+            "WiFi Connected",
+            "ESP32 Online",
+            WiFi.localIP().toString()
+          );
+
+          delay(1000);
+          return true;
+        }
+
+        Serial.print("Saved WiFi attempt timed out. Status: ");
+        Serial.println(WiFi.status());
       }
 
-      Serial.println("Saved WiFi unavailable.");
-      WiFi.disconnect();
+      // Stop background retries before the user scans/selects in the portal.
+      // The Preferences SSID/password remain available on the next boot.
+      WiFi.setAutoReconnect(false);
+      WiFi.disconnect(false, false);
+      Serial.println("Saved WiFi unavailable after retries. Starting SEIK-Setup.");
 
     } else {
 
@@ -1578,6 +1615,99 @@ bool completeInspection(
 
   result = "";
 
+  const int maximumAttempts = 2;
+
+  for (
+    int attempt = 1;
+    attempt <= maximumAttempts;
+    attempt++
+  ) {
+
+    int requestResult =
+      sendCompleteRequest(result);
+
+    if (requestResult == 1) {
+      Serial.println(
+        "Completion confirmed."
+      );
+      return true;
+    }
+
+    if (requestResult == 0) {
+      return false;
+    }
+
+    Serial.println(
+      "Completion response unavailable; verifying backend state in 3 seconds..."
+    );
+    delay(3000);
+
+    String verifiedStatus = "";
+    String verifiedResult = "";
+
+    if (!verifyInspectionState(
+          verifiedStatus,
+          verifiedResult
+        )) {
+      Serial.println(
+        "Could not verify inspection state."
+      );
+      return false;
+    }
+
+    if (verifiedStatus == "COMPLETED") {
+      result = verifiedResult;
+      if (requestResult == -11) {
+        Serial.println(
+          "Completion request timed out but backend already completed."
+        );
+      } else {
+        Serial.println(
+          "Completion request had a network error but backend already completed."
+        );
+      }
+      Serial.println(
+        "Completion confirmed."
+      );
+      return true;
+    }
+
+    if (
+      attempt == 1 &&
+      (
+        verifiedStatus == "RUNNING" ||
+        verifiedStatus == "COLLECTING"
+      )
+    ) {
+      Serial.print(
+        "Inspection is still "
+      );
+      Serial.print(verifiedStatus);
+      Serial.println(
+        "; retrying completion once."
+      );
+      continue;
+    }
+
+    Serial.print(
+      "Inspection verification status: "
+    );
+    Serial.println(verifiedStatus);
+    return false;
+  }
+
+  return false;
+}
+
+
+// ==================================================
+// SEND COMPLETE REQUEST
+// ==================================================
+
+int sendCompleteRequest(
+  String &result
+) {
+
 
   if (
     WiFi.status() !=
@@ -1588,7 +1718,7 @@ bool completeInspection(
       "Cannot complete: WiFi disconnected."
     );
 
-    return false;
+    return -1;
   }
 
 
@@ -1600,7 +1730,7 @@ bool completeInspection(
       "Cannot complete: Inspection ID missing."
     );
 
-    return false;
+    return 0;
   }
 
 
@@ -1625,7 +1755,7 @@ bool completeInspection(
 
 
   http.setTimeout(
-    10000
+    60000
   );
 
 
@@ -1635,7 +1765,7 @@ bool completeInspection(
       "HTTP begin failed."
     );
 
-    return false;
+    return -1;
   }
 
 
@@ -1679,39 +1809,10 @@ bool completeInspection(
     // EXTRACT BACKEND RESULT
     // ----------------------------------------------
 
-    String key =
-      "\"result\":\"";
-
-
-    int start =
-      response.indexOf(
-        key
-      );
-
-
-    if (start >= 0) {
-
-      start += key.length();
-
-
-      int end =
-        response.indexOf(
-          "\"",
-          start
-        );
-
-
-      if (end >= 0) {
-
-        result =
-          response.substring(
-            start,
-            end
-          );
-
-        result.trim();
-      }
-    }
+    result = extractJsonString(
+      response,
+      "result"
+    );
 
 
     http.end();
@@ -1722,11 +1823,11 @@ bool completeInspection(
       httpCode < 300
     ) {
 
-      return true;
+      return 1;
     }
 
 
-    return false;
+    return 0;
   }
 
 
@@ -1743,5 +1844,149 @@ bool completeInspection(
 
   http.end();
 
-  return false;
+  return httpCode;
+}
+
+
+// ==================================================
+// VERIFY INSPECTION STATE
+// ==================================================
+
+bool verifyInspectionState(
+  String &status,
+  String &result
+) {
+
+  status = "";
+  result = "";
+
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println(
+      "Cannot verify completion: WiFi disconnected."
+    );
+    return false;
+  }
+
+  HTTPClient http;
+
+  String url =
+    String(SERVER_URL) +
+    "/api/inspections/" +
+    inspectionId;
+
+  Serial.print(
+    "Verifying completion with GET: "
+  );
+  Serial.println(url);
+
+  http.setTimeout(10000);
+
+  if (!http.begin(url)) {
+    Serial.println(
+      "Verification HTTP begin failed."
+    );
+    return false;
+  }
+
+  http.addHeader(
+    "Accept",
+    "application/json"
+  );
+
+  int httpCode = http.GET();
+
+  Serial.print(
+    "Verification HTTP Status: "
+  );
+  Serial.println(httpCode);
+
+  if (httpCode <= 0) {
+    Serial.print(
+      "Verification HTTP Error: "
+    );
+    Serial.println(
+      http.errorToString(httpCode)
+    );
+    http.end();
+    return false;
+  }
+
+  String response = http.getString();
+  http.end();
+
+  Serial.print(
+    "Verification Response: "
+  );
+  Serial.println(response);
+
+  if (
+    httpCode < 200 ||
+    httpCode >= 300
+  ) {
+    return false;
+  }
+
+  status = extractJsonString(
+    response,
+    "status"
+  );
+  result = extractJsonString(
+    response,
+    "result"
+  );
+
+  Serial.print(
+    "Verified inspection status: "
+  );
+  Serial.println(status);
+
+  return status.length() > 0;
+}
+
+
+String extractJsonString(
+  const String &response,
+  const String &field
+) {
+
+  String key =
+    "\"" + field + "\":";
+
+  int start = response.indexOf(key);
+
+  if (start < 0) {
+    return "";
+  }
+
+  start += key.length();
+
+  while (
+    start < response.length() &&
+    (
+      response.charAt(start) == ' ' ||
+      response.charAt(start) == '\t' ||
+      response.charAt(start) == '\r' ||
+      response.charAt(start) == '\n'
+    )
+  ) {
+    start++;
+  }
+
+  if (
+    start >= response.length() ||
+    response.charAt(start) != '\"'
+  ) {
+    return "";
+  }
+
+  start++;
+  int end = response.indexOf('\"', start);
+
+  if (end < 0) {
+    return "";
+  }
+
+  String value = response.substring(start, end);
+  value.trim();
+  return value;
 }

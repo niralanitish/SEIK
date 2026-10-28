@@ -1,3 +1,4 @@
+import math
 from typing import Dict, List, Optional
 from datetime import datetime
 from pydantic import BaseModel, Field, ConfigDict, field_validator
@@ -38,6 +39,15 @@ class HeartbeatPayload(BaseModel):
 
 class StartInspectionRequest(BaseModel):
     device_id: str = Field("SEIK-001")
+    mq7_baseline: Optional[float] = Field(None)
+    mq135_baseline: Optional[float] = Field(None)
+
+    @field_validator("mq7_baseline", "mq135_baseline")
+    @classmethod
+    def validate_baseline(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            raise ValueError("Sensor baseline must be a finite value greater than zero.")
+        return value
 
 
 class InspectionResponse(BaseModel):

@@ -2,13 +2,22 @@ import math
 import json
 from typing import List, Dict, Any
 
+MQ7_RELATIVE_HIGH = 2.5
+MQ135_RELATIVE_HIGH = 3.0
+
 
 class EmissionProcessor:
     def __init__(self, thresholds_path: str = None):
         self.pass_threshold = 70.0
         self.retest_threshold = 40.0
 
-    def process(self, readings: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def process(
+        self,
+        readings: List[Dict[str, Any]],
+        mq7_baseline: float | None = None,
+        mq135_baseline: float | None = None,
+        use_baseline_normalization: bool = False,
+    ) -> Dict[str, Any]:
         """
         readings: List of dicts, each with 'sensor_name', 'raw_value', 'processed_value', 'sample_number'
         """
@@ -53,13 +62,17 @@ class EmissionProcessor:
             mq7_avg = round(sum(mq7_vals) / len(mq7_vals), 1)
             mq7_min = round(min(mq7_vals), 1)
             mq7_max = round(max(mq7_vals), 1)
-            status = "Normal" if mq7_avg <= 2.5 else "Elevated" if mq7_avg <= 3.5 else "High"
+            status = (
+                "Baseline-relative raw ADC"
+                if use_baseline_normalization
+                else "Normal" if mq7_avg <= 2.5 else "Elevated" if mq7_avg <= 3.5 else "High"
+            )
             sensors_summary.append({
-                "parameter": "CO (MQ-7)",
+                "parameter": "MQ-7 CO Sensor" if use_baseline_normalization else "CO (MQ-7)",
                 "avg": mq7_avg,
                 "min": mq7_min,
                 "max": mq7_max,
-                "unit": "%vol",
+                "unit": "Raw ADC" if use_baseline_normalization else "%vol",
                 "status": status
             })
 
@@ -69,13 +82,21 @@ class EmissionProcessor:
             mq135_avg = round(sum(mq135_vals) / len(mq135_vals), 1)
             mq135_min = round(min(mq135_vals), 1)
             mq135_max = round(max(mq135_vals), 1)
-            status = "Normal" if mq135_avg <= 150 else "Elevated" if mq135_avg <= 220 else "High"
+            status = (
+                "Baseline-relative raw ADC"
+                if use_baseline_normalization
+                else "Normal" if mq135_avg <= 150 else "Elevated" if mq135_avg <= 220 else "High"
+            )
             sensors_summary.append({
-                "parameter": "Air Quality Index (MQ-135)",
+                "parameter": (
+                    "MQ-135 Air Quality Sensor"
+                    if use_baseline_normalization
+                    else "Air Quality Index (MQ-135)"
+                ),
                 "avg": mq135_avg,
                 "min": mq135_min,
                 "max": mq135_max,
-                "unit": "AQI",
+                "unit": "Raw ADC" if use_baseline_normalization else "AQI",
                 "status": status
             })
 
@@ -89,11 +110,35 @@ class EmissionProcessor:
         stability_score = max(50.0, min(98.0, 100.0 - (cv * 100)))
         confidence_str = f"{int(stability_score)}%"
 
-        # Calculate emission score (0-100 scale: 100 is cleanest, 0 is highest emission)
-        # MQ-7 baseline: 1.0 (clean) to 5.0+ (high)
-        # MQ-135 baseline: 50 (clean) to 300+ (high)
-        mq7_norm = min(1.0, max(0.0, (mq7_avg - 0.5) / 4.5)) if mq7_vals else 0.5
-        mq135_norm = min(1.0, max(0.0, (mq135_avg - 50.0) / 250.0)) if mq135_vals else 0.5
+        # REAL inspections use raw-ADC change relative to the clean-air session
+        # baseline. This is a prototype comparison model, not ppm/%vol/AQI.
+        if use_baseline_normalization:
+            if (
+                mq7_baseline is None
+                or mq135_baseline is None
+                or not math.isfinite(mq7_baseline)
+                or not math.isfinite(mq135_baseline)
+                or mq7_baseline <= 0
+                or mq135_baseline <= 0
+            ):
+                raise ValueError(
+                    "Baseline-relative scoring requires finite, positive MQ-7 and MQ-135 baselines"
+                )
+            if not mq7_vals or not mq135_vals:
+                raise ValueError(
+                    "Baseline-relative scoring requires both MQ-7 and MQ-135 readings"
+                )
+
+            mq7_relative = max(0.0, (mq7_avg - mq7_baseline) / mq7_baseline)
+            mq135_relative = max(0.0, (mq135_avg - mq135_baseline) / mq135_baseline)
+            mq7_norm = min(1.0, max(0.0, mq7_relative / MQ7_RELATIVE_HIGH))
+            mq135_norm = min(1.0, max(0.0, mq135_relative / MQ135_RELATIVE_HIGH))
+        else:
+            # Preserve the existing calibrated-value prototype for DEMO mode.
+            mq7_relative = None
+            mq135_relative = None
+            mq7_norm = min(1.0, max(0.0, (mq7_avg - 0.5) / 4.5)) if mq7_vals else 0.5
+            mq135_norm = min(1.0, max(0.0, (mq135_avg - 50.0) / 250.0)) if mq135_vals else 0.5
 
         pollution_index = (mq7_norm * 0.6) + (mq135_norm * 0.4)
         emission_score = int(round(max(0.0, min(100.0, (1.0 - pollution_index) * 100))))
@@ -154,4 +199,12 @@ class EmissionProcessor:
             "readings_series": series,
             "possible_causes": causes,
             "recommendations": recommendations,
+            "normalization": {
+                "model": "baseline-relative-raw-adc" if use_baseline_normalization else "demo-prototype",
+                "mq7_relative": mq7_relative,
+                "mq135_relative": mq135_relative,
+                "mq7_norm": mq7_norm,
+                "mq135_norm": mq135_norm,
+                "pollution_index": pollution_index,
+            },
         }

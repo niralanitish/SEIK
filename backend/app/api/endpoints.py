@@ -15,6 +15,7 @@ from backend.app.models.domain import (
     Vehicle,
     Device,
     Inspection,
+    InspectionBaseline,
     SensorReading,
     InspectionResult,
     Report,
@@ -1091,6 +1092,19 @@ def device_start_inspection(
             ),
         )
 
+    if req.mq7_baseline is None or req.mq135_baseline is None:
+        raise HTTPException(
+            status_code=400,
+            detail="REAL inspections require valid MQ-7 and MQ-135 session baselines",
+        )
+
+    baseline = InspectionBaseline(
+        inspection_id=inspection.inspection_id,
+        mq7_baseline=req.mq7_baseline,
+        mq135_baseline=req.mq135_baseline,
+    )
+    db.add(baseline)
+
     # -----------------------------------------------------
     # ACTUAL INSPECTION START
     # -----------------------------------------------------
@@ -1136,6 +1150,12 @@ def device_start_inspection(
 
         "sample_count":
             inspection.sample_count,
+
+        "mq7_baseline":
+            baseline.mq7_baseline,
+
+        "mq135_baseline":
+            baseline.mq135_baseline,
     }
 
 

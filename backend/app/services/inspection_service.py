@@ -1,4 +1,5 @@
 import json
+import math
 import uuid
 from datetime import datetime
 from typing import List, Dict, Any
@@ -10,6 +11,7 @@ from backend.app.models.domain import (
     Vehicle,
     Device,
     Inspection,
+    InspectionBaseline,
     SensorReading,
     InspectionResult,
     Report,
@@ -489,6 +491,24 @@ class InspectionService:
                 f"{actual_sample_count} stored"
             )
 
+        baseline = None
+        if inspection.mode == "REAL":
+            baseline = (
+                self.db.query(InspectionBaseline)
+                .filter(InspectionBaseline.inspection_id == inspection_id)
+                .first()
+            )
+            if (
+                baseline is None
+                or not math.isfinite(baseline.mq7_baseline)
+                or not math.isfinite(baseline.mq135_baseline)
+                or baseline.mq7_baseline <= 0
+                or baseline.mq135_baseline <= 0
+            ):
+                raise ValueError(
+                    "REAL inspection cannot be processed without valid session baselines"
+                )
+
         # -----------------------------------------------------
         # PROCESSING
         # -----------------------------------------------------
@@ -532,7 +552,10 @@ class InspectionService:
 
         processed = (
             self.processor.process(
-                readings_dict
+                readings_dict,
+                mq7_baseline=(baseline.mq7_baseline if baseline else None),
+                mq135_baseline=(baseline.mq135_baseline if baseline else None),
+                use_baseline_normalization=(inspection.mode == "REAL"),
             )
         )
 
@@ -807,9 +830,20 @@ class InspectionService:
         # PROCESS DATA FOR PDF
         # -----------------------------------------------------
 
+        baseline = None
+        if inspection.mode == "REAL":
+            baseline = (
+                self.db.query(InspectionBaseline)
+                .filter(InspectionBaseline.inspection_id == inspection_id)
+                .first()
+            )
+
         processed = (
             self.processor.process(
-                readings_dict
+                readings_dict,
+                mq7_baseline=(baseline.mq7_baseline if baseline else None),
+                mq135_baseline=(baseline.mq135_baseline if baseline else None),
+                use_baseline_normalization=(inspection.mode == "REAL"),
             )
         )
 

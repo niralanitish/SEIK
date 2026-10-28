@@ -56,6 +56,7 @@ class Inspection(Base):
     vehicle = relationship("Vehicle", back_populates="inspections")
     device = relationship("Device", back_populates="inspections")
     readings = relationship("SensorReading", back_populates="inspection", cascade="all, delete-orphan")
+    baseline = relationship("InspectionBaseline", back_populates="inspection", uselist=False, cascade="all, delete-orphan")
     inspection_result = relationship("InspectionResult", back_populates="inspection", uselist=False, cascade="all, delete-orphan")
     report = relationship("Report", back_populates="inspection", uselist=False, cascade="all, delete-orphan")
 
@@ -74,6 +75,18 @@ class SensorReading(Base):
     unit = Column(String(20), nullable=False)
 
     inspection = relationship("Inspection", back_populates="readings")
+
+
+class InspectionBaseline(Base):
+    __tablename__ = "inspection_baselines"
+
+    id = Column(Integer, primary_key=True, index=True)
+    inspection_id = Column(String(50), ForeignKey("inspections.inspection_id"), unique=True, index=True, nullable=False)
+    mq7_baseline = Column(Float, nullable=False)
+    mq135_baseline = Column(Float, nullable=False)
+    created_at = Column(DateTime, default=datetime.now)
+
+    inspection = relationship("Inspection", back_populates="baseline")
 
 
 class InspectionResult(Base):

@@ -62,10 +62,23 @@ String inspectionId = "";
 
 #define MQ7_PIN 34
 #define MQ135_PIN 35
+#define BOOT_BUTTON_PIN 0
 
 const int TOTAL_SAMPLES = 20;
 
 const unsigned long SAMPLE_INTERVAL = 1000;
+const unsigned long RESULT_DISPLAY_TIME_MS = 12000;
+
+// Clean-air reference and recovery settings. These values are ADC references,
+// not ppm or sensor R0 calibration values.
+const int BASELINE_SAMPLE_COUNT = 20;
+const unsigned long BASELINE_SAMPLE_INTERVAL = 1000;
+const float BASELINE_TOLERANCE_PERCENT = 15.0;
+const int BASELINE_STABLE_COUNT = 10;
+const unsigned long BOOT_BUTTON_DEBOUNCE_MS = 50;
+
+int mq7Baseline = 0;
+int mq135Baseline = 0;
 
 // ==================================================
 // FUNCTION DECLARATIONS
@@ -79,6 +92,29 @@ void showOLED(
 );
 
 bool connectWiFi();
+
+void captureCleanAirBaseline();
+
+void waitForBaselineButton();
+
+void waitForSensorRecovery();
+
+void runInspectionCycle();
+
+bool readingsAreStable(
+  const int readings[],
+  int count
+);
+
+bool readingIsNearBaseline(
+  int reading,
+  int baseline
+);
+
+void printSensorReference(
+  int mq7Raw,
+  int mq135Raw
+);
 
 void startProvisioningPortal();
 
@@ -198,6 +234,23 @@ void setup() {
     return;
   }
 
+  // GPIO0 is the onboard BOOT button. It is read only after normal startup and
+  // Wi-Fi connection, so normal ESP32 boot/flashing behavior is unchanged.
+  pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
+  waitForBaselineButton();
+
+  // Capture one clean-air reference for this powered session after the manual
+  // warm-up confirmation. It remains in RAM and is not recalculated later.
+  captureCleanAirBaseline();
+}
+
+
+// ==================================================
+// ONE COMPLETE INSPECTION CYCLE
+// ==================================================
+
+void runInspectionCycle() {
+
 
   // ------------------------------------------------
   // FETCH ACTIVE INSPECTION
@@ -207,6 +260,7 @@ void setup() {
   Serial.println("================================");
   Serial.println(" FETCHING ACTIVE INSPECTION");
   Serial.println("================================");
+  Serial.println("Searching for READY inspection...");
 
   showOLED(
     "INSPECTION",
@@ -544,51 +598,20 @@ void setup() {
       Serial.print("Backend Result: ");
       Serial.println(result);
 
+      Serial.print("Inspection result: ");
+      Serial.println(result);
+      Serial.println("Displaying result for 12 seconds...");
 
-      // --------------------------------------------
-      // PASS
-      // --------------------------------------------
+      // Display the backend-provided result exactly as received. The ESP32
+      // does not calculate or alter the inspection result.
+      showOLED(
+        "INSPECTION RESULT",
+        "",
+        result
+      );
 
-      if (
-        result == "PASS"
-      ) {
-
-        Serial.println(
-          "FINAL RESULT: PASS"
-        );
-
-
-        showOLED(
-          "INSPECTION",
-          "PASS",
-          "Completed"
-        );
-
-
-        delay(5000);
-      }
-
-
-      // --------------------------------------------
-      // FAIL
-      // --------------------------------------------
-
-      else {
-
-        Serial.println(
-          "FINAL RESULT: FAIL"
-        );
-
-
-        showOLED(
-          "INSPECTION",
-          "FAIL",
-          "Completed"
-        );
-
-
-        delay(5000);
-      }
+      delay(RESULT_DISPLAY_TIME_MS);
+      Serial.println("Starting sensor recovery...");
 
 
     } else {
@@ -639,11 +662,282 @@ void setup() {
 // ==================================================
 
 void loop() {
+  // The baseline is captured only once in setup(). Every inspection, including
+  // the first, must pass recovery before the existing API sequence can begin.
+  waitForSensorRecovery();
+  runInspectionCycle();
+}
 
-  // Inspection runs once after ESP32 boot.
-  // Reset is required before starting the next
-  // inspection with the current one-shot design.
 
+// ==================================================
+// CLEAN-AIR BASELINE AND SENSOR RECOVERY
+// ==================================================
+
+bool readingsAreStable(
+  const int readings[],
+  int count
+) {
+  if (count <= 0) {
+    return false;
+  }
+
+  long sum = 0;
+  int minimum = readings[0];
+  int maximum = readings[0];
+
+  for (int index = 0; index < count; index++) {
+    sum += readings[index];
+    minimum = min(minimum, readings[index]);
+    maximum = max(maximum, readings[index]);
+  }
+
+  float average = (float)sum / count;
+  if (average <= 0.0) {
+    return maximum == minimum;
+  }
+
+  float variationPercent =
+    ((float)(maximum - minimum) * 100.0) / average;
+
+  return variationPercent <= BASELINE_TOLERANCE_PERCENT;
+}
+
+
+bool readingIsNearBaseline(
+  int reading,
+  int baseline
+) {
+  if (baseline <= 0) {
+    return reading == baseline;
+  }
+
+  float deltaPercent =
+    (abs(reading - baseline) * 100.0) / baseline;
+
+  return deltaPercent <= BASELINE_TOLERANCE_PERCENT;
+}
+
+
+void printSensorReference(
+  int mq7Raw,
+  int mq135Raw
+) {
+  Serial.print("MQ7 Raw: ");
+  Serial.print(mq7Raw);
+  Serial.print(" | Baseline: ");
+  Serial.print(mq7Baseline);
+  Serial.print(" | Delta: ");
+  Serial.println(mq7Raw - mq7Baseline);
+
+  Serial.print("MQ135 Raw: ");
+  Serial.print(mq135Raw);
+  Serial.print(" | Baseline: ");
+  Serial.print(mq135Baseline);
+  Serial.print(" | Delta: ");
+  Serial.println(mq135Raw - mq135Baseline);
+}
+
+
+void waitForBaselineButton() {
+  unsigned long lastWarmupDisplay = 0;
+  bool warmupDisplayReady = false;
+
+  Serial.println();
+  Serial.println("Waiting for BOOT button to start baseline...");
+
+  while (true) {
+    if (digitalRead(BOOT_BUTTON_PIN) == LOW) {
+      delay(BOOT_BUTTON_DEBOUNCE_MS);
+
+      if (digitalRead(BOOT_BUTTON_PIN) == LOW) {
+        // Wait for the short press to be released before sensor sampling.
+        while (digitalRead(BOOT_BUTTON_PIN) == LOW) {
+          delay(10);
+        }
+
+        delay(BOOT_BUTTON_DEBOUNCE_MS);
+        Serial.println("BOOT pressed. Starting baseline capture.");
+        return;
+      }
+    }
+
+    if (
+      !warmupDisplayReady ||
+      millis() - lastWarmupDisplay >= 1000
+    ) {
+      int mq7Raw = analogRead(MQ7_PIN);
+      int mq135Raw = analogRead(MQ135_PIN);
+
+      showOLED(
+        "SENSOR WARM-UP",
+        "MQ7: " + String(mq7Raw),
+        "MQ135: " + String(mq135Raw),
+        "Press BOOT"
+      );
+
+      lastWarmupDisplay = millis();
+      warmupDisplayReady = true;
+    }
+
+    delay(10);
+  }
+}
+
+
+void captureCleanAirBaseline() {
+  int mq7Samples[BASELINE_SAMPLE_COUNT];
+  int mq135Samples[BASELINE_SAMPLE_COUNT];
+  int collected = 0;
+
+  showOLED(
+    "SENSOR BASELINE",
+    "Keep in clean air",
+    "Please wait"
+  );
+
+  Serial.println();
+  Serial.println("Capturing clean-air sensor baseline...");
+
+  while (true) {
+    int mq7Raw = analogRead(MQ7_PIN);
+    int mq135Raw = analogRead(MQ135_PIN);
+
+    if (collected < BASELINE_SAMPLE_COUNT) {
+      mq7Samples[collected] = mq7Raw;
+      mq135Samples[collected] = mq135Raw;
+      collected++;
+    } else {
+      for (int index = 1; index < BASELINE_SAMPLE_COUNT; index++) {
+        mq7Samples[index - 1] = mq7Samples[index];
+        mq135Samples[index - 1] = mq135Samples[index];
+      }
+      mq7Samples[BASELINE_SAMPLE_COUNT - 1] = mq7Raw;
+      mq135Samples[BASELINE_SAMPLE_COUNT - 1] = mq135Raw;
+    }
+
+    showOLED(
+      "BASELINE",
+      "Sample: " + String(min(collected, BASELINE_SAMPLE_COUNT)) +
+        "/" + String(BASELINE_SAMPLE_COUNT),
+      "MQ7: " + String(mq7Raw),
+      "MQ135: " + String(mq135Raw)
+    );
+
+    Serial.print("Baseline sample ");
+    Serial.print(min(collected, BASELINE_SAMPLE_COUNT));
+    Serial.print("/");
+    Serial.print(BASELINE_SAMPLE_COUNT);
+    Serial.print(" | MQ7 Raw: ");
+    Serial.print(mq7Raw);
+    Serial.print(" | MQ135 Raw: ");
+    Serial.println(mq135Raw);
+
+    if (collected == BASELINE_SAMPLE_COUNT) {
+      int stableStart =
+        BASELINE_SAMPLE_COUNT - BASELINE_STABLE_COUNT;
+
+      bool mq7Stable = readingsAreStable(
+        mq7Samples + stableStart,
+        BASELINE_STABLE_COUNT
+      );
+      bool mq135Stable = readingsAreStable(
+        mq135Samples + stableStart,
+        BASELINE_STABLE_COUNT
+      );
+
+      if (mq7Stable && mq135Stable) {
+        long mq7Sum = 0;
+        long mq135Sum = 0;
+
+        for (int index = 0; index < BASELINE_SAMPLE_COUNT; index++) {
+          mq7Sum += mq7Samples[index];
+          mq135Sum += mq135Samples[index];
+        }
+
+        mq7Baseline =
+          (int)(mq7Sum / BASELINE_SAMPLE_COUNT);
+        mq135Baseline =
+          (int)(mq135Sum / BASELINE_SAMPLE_COUNT);
+        break;
+      }
+
+      Serial.println(
+        "Baseline readings not stable; continuing in clean air."
+      );
+    }
+
+    delay(BASELINE_SAMPLE_INTERVAL);
+  }
+
+  Serial.print("MQ7 Baseline: ");
+  Serial.println(mq7Baseline);
+  Serial.print("MQ135 Baseline: ");
+  Serial.println(mq135Baseline);
+  Serial.println("Baseline ready.");
+
+  showOLED(
+    "BASELINE READY",
+    "MQ7: " + String(mq7Baseline),
+    "MQ135: " + String(mq135Baseline)
+  );
+  delay(2000);
+}
+
+
+void waitForSensorRecovery() {
+  int mq7Recent[BASELINE_STABLE_COUNT];
+  int mq135Recent[BASELINE_STABLE_COUNT];
+  int stableReadings = 0;
+
+  showOLED(
+    "WAIT CLEAN AIR",
+    "Sensor recovery"
+  );
+
+  Serial.println();
+  Serial.println("Waiting for sensors to recover near startup baseline...");
+
+  while (stableReadings < BASELINE_STABLE_COUNT) {
+    int mq7Raw = analogRead(MQ7_PIN);
+    int mq135Raw = analogRead(MQ135_PIN);
+    printSensorReference(mq7Raw, mq135Raw);
+
+    bool bothNearBaseline =
+      readingIsNearBaseline(mq7Raw, mq7Baseline) &&
+      readingIsNearBaseline(mq135Raw, mq135Baseline);
+
+    if (bothNearBaseline) {
+      mq7Recent[stableReadings] = mq7Raw;
+      mq135Recent[stableReadings] = mq135Raw;
+      stableReadings++;
+    } else {
+      stableReadings = 0;
+    }
+
+    if (stableReadings == BASELINE_STABLE_COUNT) {
+      bool bothStable =
+        readingsAreStable(mq7Recent, BASELINE_STABLE_COUNT) &&
+        readingsAreStable(mq135Recent, BASELINE_STABLE_COUNT);
+
+      if (!bothStable) {
+        Serial.println(
+          "Sensors are in range but not stable; recovery check restarted."
+        );
+        stableReadings = 0;
+      }
+    }
+
+    if (stableReadings < BASELINE_STABLE_COUNT) {
+      delay(BASELINE_SAMPLE_INTERVAL);
+    }
+  }
+
+  Serial.println("Sensor recovery complete. Ready for inspection.");
+  showOLED(
+    "READY FOR TEST",
+    "Sensors recovered"
+  );
+  delay(2000);
 }
 
 
@@ -1351,7 +1645,11 @@ bool startInspection() {
   String payload =
     "{\"device_id\":\"" +
     String(DEVICE_ID) +
-    "\"}";
+    "\",\"mq7_baseline\":" +
+    String(mq7Baseline) +
+    ",\"mq135_baseline\":" +
+    String(mq135Baseline) +
+    "}";
 
 
   Serial.print(

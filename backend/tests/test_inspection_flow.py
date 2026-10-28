@@ -102,7 +102,11 @@ def test_esp32_device_flow():
     inspection_id = insp_resp.json()["inspection"]["inspection_id"]
 
     # 3. Start inspection
-    start_resp = client.post(f"/api/device/inspection/{inspection_id}/start", json={"device_id": "SEIK-TEST-01"})
+    start_resp = client.post(f"/api/device/inspection/{inspection_id}/start", json={
+        "device_id": "SEIK-TEST-01",
+        "mq7_baseline": 2.0,
+        "mq135_baseline": 140.0,
+    })
     assert start_resp.status_code == 200
 
     # 4. Send 20 samples from device

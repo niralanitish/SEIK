@@ -247,7 +247,11 @@ def test_phase5_real_esp32_device_http_flow():
     insp_id = create_res.json()["inspection"]["inspection_id"]
 
     # 3. Start inspection
-    start_res = client.post(f"/api/device/inspection/{insp_id}/start", json={"device_id": device_id})
+    start_res = client.post(f"/api/device/inspection/{insp_id}/start", json={
+        "device_id": device_id,
+        "mq7_baseline": 2.0,
+        "mq135_baseline": 150.0,
+    })
     assert start_res.status_code == 200
 
     # 4. Stream 20 real HTTP samples from simulated ESP32 client
@@ -293,6 +297,24 @@ def test_phase6_invalid_payloads_and_error_responses():
     # 2. Wrong device ID mismatch
     wrong_dev_res = client.post(f"/api/device/inspection/{insp_id}/start", json={"device_id": "SEIK-WRONG-DEV"})
     assert wrong_dev_res.status_code == 400
+
+    # A REAL inspection must provide its clean-air session baselines.
+    missing_baseline_res = client.post(
+        f"/api/device/inspection/{insp_id}/start",
+        json={"device_id": "SEIK-ERR-01"},
+    )
+    assert missing_baseline_res.status_code == 400
+    assert "require valid MQ-7 and MQ-135" in missing_baseline_res.json()["detail"]
+
+    valid_start_res = client.post(
+        f"/api/device/inspection/{insp_id}/start",
+        json={
+            "device_id": "SEIK-ERR-01",
+            "mq7_baseline": 2.0,
+            "mq135_baseline": 140.0,
+        },
+    )
+    assert valid_start_res.status_code == 200
 
     # 3. Duplicate sample number
     client.post(f"/api/device/inspection/{insp_id}/sample", json={
